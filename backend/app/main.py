@@ -4,8 +4,10 @@ from sqlalchemy.orm import Session
 from app.db import get_db, engine, Base
 from app import models
 from app import ingestion
+from pydantic import BaseModel
+from app import retrieval
 
-# create tables on startup if missing (safe no-op if they already exist)
+# create tables on startup if missing 
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="RAG Support Agent")
@@ -14,6 +16,8 @@ UPLOAD_DIR = "uploads"
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
 MAX_FILE_SIZE_MB = 10
 
+class ChatRequest(BaseModel):
+    query: str
 
 @app.post("/upload")
 async def upload_document(file: UploadFile = File(...), db: Session = Depends(get_db)):
@@ -69,4 +73,34 @@ async def upload_document(file: UploadFile = File(...), db: Session = Depends(ge
         "filename": doc.filename,
         "status": doc.status,
         "chunk_count": doc.chunk_count,
+    }
+
+@app.post("/chat")
+def chat(request: ChatRequest, db: Session = Depends(get_db)):
+    """
+    Answers a user query against the ingested document set.
+
+    Pipeline: retrieve top-k chunks -> generate grounded answer ->
+    persist both sides of the exchange for chat history and future
+    evaluation/analytics.
+    """
+    results = retrieval.search_chunks(request.query)
+    answer, confidence = retrieval.generate_answer(request.query, results)
+
+    db.add(models.ChatMessage(role="user", content=request.query))
+    db.add(models.ChatMessage(
+        role="assistant",
+        content=answer,
+        confidence=confidence,
+        model_used="mistral-small-latest",
+    ))
+    db.commit()
+
+    return {
+        "answer": answer,
+        "confidence": confidence,
+        "sources": [
+            {"document_id": result.payload["document_id"], "text": result.payload["text"][:150]}
+            for result in results
+        ] if results else [],
     }
