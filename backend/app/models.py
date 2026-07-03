@@ -22,7 +22,7 @@ class Chunk(Base):
     document_id = Column(Integer, ForeignKey("documents.id"))
     chunk_index = Column(Integer)
     text_preview = Column(Text)          # store first ~200 chars for debug view
-    qdrant_point_id = Column(Integer)    # links to vector in Qdrant
+    qdrant_point_id = Column(String)    # links to vector in Qdrant
 
     document = relationship("Document", back_populates="chunks")
 
