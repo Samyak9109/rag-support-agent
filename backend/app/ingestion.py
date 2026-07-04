@@ -6,6 +6,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import SentenceTransformer
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
+import re
 
 # Load the embedding model once at application startup.
 # This avoids repeatedly loading the model from disk for every request.
@@ -32,29 +33,40 @@ def ensure_collection():
 
 
 def extract_text(file_path: str, filename: str) -> str:
-    """Extract plain text content from supported document formats."""
+    """Reads raw text out of a pdf/docx/txt file based on its extension."""
     if filename.endswith(".pdf"):
         reader = PdfReader(file_path)
-        # Some PDF pages may be empty or image-only.
-        # Use an empty string fallback when text extraction returns None.
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
+        raw_text = "\n".join(page.extract_text() or "" for page in reader.pages)
     elif filename.endswith(".docx"):
         doc = DocxDocument(file_path)
-        return "\n".join(p.text for p in doc.paragraphs)
+        raw_text = "\n".join(p.text for p in doc.paragraphs)
     elif filename.endswith(".txt"):
         with open(file_path, "r", encoding="utf-8") as f:
-            return f.read()
+            raw_text = f.read()
     else:
-        # Raise an explicit error for unsupported file types.
-        # This makes failures easier to detect and handle upstream.
         raise ValueError(f"Unsupported file type: {filename}")
+
+    return _clean_text(raw_text)
+
+def _clean_text(text: str) -> str:
+    """
+    Normalizes extracted text before chunking. PDF extraction (especially
+    from justified/column layouts) often produces irregular multi-space
+    runs between words, which degrades both chunk readability and LLM
+    comprehension of the resulting context.
+    """
+    # collapse runs of 2+ spaces/tabs into a single space
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    # collapse 3+ consecutive newlines into just 2 (paragraph break)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def chunk_text(text: str) -> list[str]:
     """Split long text into overlapping chunks suitable for embedding."""
     # A small overlap preserves context across chunk boundaries,
     # reducing the chance of losing important information between chunks.
-    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=100)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1200, chunk_overlap=200)
     return splitter.split_text(text)
 
 
