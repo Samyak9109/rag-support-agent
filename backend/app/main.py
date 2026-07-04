@@ -100,7 +100,11 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
         "answer": answer,
         "confidence": confidence,
         "sources": [
-            {"document_id": result.payload["document_id"], "text": result.payload["text"][:150]}
-            for result in results
+            {
+                "document_id": point.payload["document_id"],
+                "text": point.payload["text"][:150],
+                "score": round(score, 3),
+            }
+            for point, score in results
         ] if results else [],
     }
