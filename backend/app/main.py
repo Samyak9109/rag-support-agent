@@ -77,26 +77,23 @@ async def upload_document(file: UploadFile = File(...), db: Session = Depends(ge
 
 @app.post("/chat")
 def chat(request: ChatRequest, db: Session = Depends(get_db)):
-    """
-    Answers a user query against the ingested document set.
-
-    Pipeline: retrieve top-k chunks -> generate grounded answer ->
-    persist both sides of the exchange for chat history and future
-    evaluation/analytics.
-    """
     results = retrieval.search_chunks(request.query)
     answer, confidence = retrieval.generate_answer(request.query, results)
 
     db.add(models.ChatMessage(role="user", content=request.query))
-    db.add(models.ChatMessage(
+
+    assistant_message = models.ChatMessage(
         role="assistant",
         content=answer,
         confidence=confidence,
         model_used="mistral-small-latest",
-    ))
+    )
+    db.add(assistant_message)
     db.commit()
+    db.refresh(assistant_message)  # pulls the auto-generated id
 
     return {
+        "message_id": assistant_message.id,  # frontend needs this to submit feedback
         "answer": answer,
         "confidence": confidence,
         "sources": [
@@ -108,3 +105,31 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             for point, score in results
         ] if results else [],
     }
+
+class FeedbackRequest(BaseModel):
+    """Request body schema for POST /feedback."""
+    message_id: int
+    rating: int  # expected: 1 or -1
+    comment: str | None = None
+
+
+@app.post("/feedback")
+def submit_feedback(request: FeedbackRequest, db: Session = Depends(get_db)):
+    # basic validation — reject anything other than thumbs up/down
+    if request.rating not in (1, -1):
+        raise HTTPException(status_code=400, detail="rating must be 1 or -1")
+
+    # confirm the message actually exists before attaching feedback to it
+    message = db.query(models.ChatMessage).filter(models.ChatMessage.id == request.message_id).first()
+    if not message:
+        raise HTTPException(status_code=404, detail="message not found")
+
+    feedback = models.Feedback(
+        message_id=request.message_id,
+        rating=request.rating,
+        comment=request.comment,
+    )
+    db.add(feedback)
+    db.commit()
+
+    return {"status": "ok", "message_id": request.message_id, "rating": request.rating}
